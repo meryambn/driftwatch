@@ -4,14 +4,15 @@
 
 Writes ``model.joblib`` (calibrated classifier), ``source.npz`` (source validation
 inputs, probabilities and correctness, used by drift tests and label-free
-estimators) and ``metadata.json``. If MLflow is installed, the run's parameters,
-metrics and artifacts are also logged (``MLFLOW_TRACKING_URI`` decides where).
+estimators) and ``metadata.json``. If MLflow is installed and ``MLFLOW_TRACKING_URI``
+is set, the run's parameters, metrics and artifacts are also logged there.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
 from pathlib import Path
 
@@ -32,6 +33,8 @@ def train(dataset: str, model: str, out: Path, seed: int = 0) -> dict:
             "classes": [int(c) for c in clf.classes_], "source_accuracy": src.accuracy,
             "atc_threshold": atc_threshold(src), "train_seconds": round(time.time() - t0, 2)}
     (out / "metadata.json").write_text(json.dumps(meta, indent=2))
+    if not os.environ.get("MLFLOW_TRACKING_URI"):
+        return meta
     try:
         import mlflow  # optional
     except ImportError:
