@@ -1,0 +1,16 @@
+groups:
+  - name: driftwatch
+    rules:
+      # Page on an estimated accuracy drop, not on input drift alone (see the paper).
+      - alert: ModelAccuracyDropEstimated
+        expr: driftwatch_performance_alert == 1
+        for: 10m
+        labels: {severity: page}
+        annotations:
+          summary: "Label-free estimate says accuracy dropped by more than the threshold"
+      - alert: InputDriftDetected
+        expr: driftwatch_ks_p_adjusted < 0.01
+        for: 30m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Input distribution changed; check whether it matters (no estimated accuracy drop yet)"

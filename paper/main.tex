@@ -1,0 +1,140 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{xcolor}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+
+\title{\textbf{Drift Is Not Degradation: Label-Free Performance Estimation\\versus Drift Detection for Monitoring Deployed Classifiers}}
+\author{Meriem Benalia\\
+\small University of Science and Technology Houari Boumediene (USTHB), Algiers, Algeria}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Production machine-learning systems are commonly monitored with input-drift detectors: per-feature two-sample tests, the population stability index, or a domain classifier that tries to tell training data from production data. These detectors answer the question \emph{did the inputs change?}, whereas an operator needs the answer to \emph{did the model get worse?} We compare the two families of signals in a controlled study of 2{,}160 unlabeled monitoring windows covering two datasets, three model classes, eight shift families and six severity levels, with true accuracy known for every window. Drift detectors fire on 82--83\% of windows whose shift does not hurt the model, and their statistics correlate with the actual accuracy drop at only $r\approx0.23$. Label-free performance estimators built from a calibrated model's own confidences---difference of confidences (DoC) and average thresholded confidence (ATC)---track true accuracy ($r=0.79$--$0.84$), reach an alarm F1 of 0.83--0.85 against 0.54--0.69 for drift detectors, and raise almost no alarms on harmless shift (DoC 0.3\%, ATC 11\%). Three further findings matter for practice. First, harmlessness is a property of the \emph{model}, not of the shift: a perturbation of uninformative pixels leaves logistic regression unaffected but costs a small MLP 14 accuracy points, which the estimators detect and model-agnostic drift tests cannot distinguish. Second, larger monitoring windows make drift tests \emph{more} likely to fire on irrelevant shift (90\% to 100\% from 100 to 2{,}000 samples) while making estimators more accurate (DoC error 2.7 to 0.9 points). Third, no label-free signal detects concept drift (estimation errors of 45--52 points), which bounds what any label-free monitor can promise. We release an open-source monitoring service that implements the recommended design---page on estimated accuracy, ticket on drift---with Prometheus metrics, MLflow tracking, a Docker image and Kubernetes manifests.
+\end{abstract}
+
+\section{Introduction}
+
+Machine-learning models degrade after deployment because the world they were trained on moves \citep{quinonero2009shift,gama2014survey}. Monitoring is therefore one of the central concerns of ML engineering \citep{sculley2015debt,breck2017mltestscore}. Labels, however, arrive late or never, so the standard practice is to monitor the \emph{inputs}: compare the distribution of recent production features against a reference sample and alert when they differ \citep{rabanser2019failing}.
+
+Input drift is neither necessary nor sufficient for a drop in performance. A shift confined to features the model ignores changes the inputs without changing accuracy; a change in class proportions changes the input marginal but may leave a well-calibrated classifier just as accurate; and a change in $P(y\mid x)$---concept drift---can destroy accuracy with no change in the inputs at all. An alert that fires on every distribution change trains operators to ignore it, and an alert that is blind to concept drift gives false comfort.
+
+A second family of methods estimates accuracy directly from unlabeled data, using the model's own confidences: average confidence of a calibrated model, the difference of confidences between source and target \citep{guillory2021doc}, average thresholded confidence \citep{garg2022atc}, and importance-weighted source accuracy \citep{sugiyama2007iw}. These methods have been evaluated as \emph{estimators} in the research literature, mostly on image benchmarks, but rarely compared head-to-head with drift detectors as \emph{alarm rules} for monitoring.
+
+\paragraph{Contributions.}
+\begin{enumerate}
+\item A controlled benchmark of monitoring signals with known ground truth: eight shift families including deliberately harmless covariate shift, label shift and concept drift, six severities, three model classes and two datasets, 2{,}160 windows of 500 unlabeled samples (Section~\ref{sec:setup}).
+\item A head-to-head comparison of three drift detectors and four label-free performance estimators as alarm rules, scored against whether accuracy actually dropped (Section~\ref{sec:results}).
+\item Evidence that harmlessness is model-dependent, that drift tests become less useful as windows grow, and that concept drift is invisible to every label-free signal.
+\item \textbf{driftwatch}, an open-source monitoring service that turns these findings into a deployable design (Section~\ref{sec:system}).
+\end{enumerate}
+
+\section{Related work}
+
+\paragraph{Dataset shift and drift detection.} Dataset shift is surveyed by \citet{quinonero2009shift}, and concept-drift adaptation by \citet{gama2014survey}. \citet{rabanser2019failing} compared shift detectors empirically and found that univariate tests with Bonferroni correction on (reduced) inputs are a strong baseline; we use that detector, the population stability index popular in industry, and the classifier two-sample test of \citet{lopezpaz2017c2st}. Black-box shift estimation \citep{lipton2018labelshift} targets label shift specifically.
+
+\paragraph{Label-free accuracy estimation.} \citet{guillory2021doc} showed that the difference of confidences between source and target predicts the accuracy drop. \citet{garg2022atc} proposed ATC, which learns a confidence threshold on source data and reports the fraction of target samples above it. Importance weighting \citep{sugiyama2007iw} corrects source accuracy by density ratios estimated with a domain classifier. All confidence-based methods require calibrated probabilities \citep{guo2017calibration}; we calibrate every model with Platt scaling \citep{platt1999probabilistic}. Corruption benchmarks \citep{hendrycks2019corruptions} motivated our image shifts.
+
+\paragraph{ML monitoring in practice.} \citet{sculley2015debt} and \citet{breck2017mltestscore} list monitoring as a core requirement of production ML systems. Our contribution sits between the research and the practice: we evaluate signals as alarm rules with the operator's question as ground truth.
+
+\section{Experimental setup}
+\label{sec:setup}
+
+\paragraph{Data and models.} \emph{Digits}: scikit-learn's $8{\times}8$ handwritten digits, ten classes, pixels scaled to $[0,1]$; pixels with standard deviation below 0.05 (mostly the image border) are marked uninformative. \emph{Tabular}: a synthetic four-class problem with 20 features, of which the first six are informative \citep{pedregosa2011sklearn}. Each dataset is split into 50\% training, 20\% source validation (the reference sample for all monitors) and 30\% production pool. We train logistic regression, a random forest (200 trees) and an MLP (64 hidden units), each wrapped in sigmoid calibration with three-fold cross-validation. Source accuracies range from 0.59 (tabular, logistic regression) to 0.97 (digits, MLP).
+
+\paragraph{Shifts.} Every monitoring window draws 500 samples from the production pool and applies one shift at severity $s\in\{0,\dots,5\}$:
+\begin{itemize}
+\item \textbf{harmful covariate shift} -- Gaussian noise, $3{\times}3$ blur, random one-pixel translation and square occlusion (digits); scaling plus noise on the informative features (tabular);
+\item \textbf{harmless covariate shift} -- a mean shift with noise on \emph{uninformative} features only;
+\item \textbf{label shift} -- class proportions drawn from a Dirichlet distribution whose concentration decreases with severity;
+\item \textbf{concept drift} -- the labels of a growing number of class pairs are swapped, so $P(x)$ is unchanged and $P(y\mid x)$ changes.
+\end{itemize}
+Each (dataset, model, shift, severity) cell has ten windows, which gives 2{,}160 windows in total. Ground truth is the true accuracy of the window; a window is \emph{harmful} if accuracy is at least 5 points below source accuracy (43\% of windows).
+
+\paragraph{Signals.} \emph{Drift detectors}: per-feature Kolmogorov--Smirnov tests with Bonferroni correction (alarm at adjusted $p<0.05$); mean PSI over features with ten quantile bins (alarm at PSI $>0.1$); a logistic-regression domain classifier with five-fold cross-validated AUC (alarm at AUC $>0.6$). \emph{Performance estimators}: average confidence (AC); DoC $=\mathrm{acc}_S - (\overline{\mathrm{conf}}_S - \overline{\mathrm{conf}}_T)$; ATC with negative-entropy scores and a threshold fitted on source validation so that the fraction above it equals source accuracy; and importance weighting (IW) with density ratios from the domain classifier, clipped at the 99th percentile. Each estimator raises an alarm when its estimated accuracy is at least 5 points below source accuracy, the same threshold that defines harm.
+
+\section{Results}
+\label{sec:results}
+
+\begin{table}[t]
+\centering
+\small
+\input{tables/alarms.tex}
+\caption{Alarm rules scored against whether accuracy actually dropped by $\geq$5 points (2{,}160 windows). Precision, recall and F1 exclude concept drift, which no label-free signal can see; the ``all shifts'' recall includes it. The last column is the alarm rate on harmless-shift windows whose accuracy did not drop.}
+\label{tab:alarms}
+\end{table}
+
+\paragraph{Drift is not degradation.} Table~\ref{tab:alarms} gives the main result. The KS detector has the highest recall (87.6\%), but it also alarms on 83\% of harmless-shift windows, and fewer than half of its alarms correspond to an accuracy drop (precision 45\%). The domain classifier behaves the same way. PSI is more conservative and therefore more precise, but still alarms on a third of harmless windows. Over all non-concept windows, the PSI value and the domain-classifier AUC correlate with the true accuracy drop at only $r=0.24$ and $r=0.23$, and the KS $-\log_{10} p$ at $r=0.02$: they measure \emph{how different} the data are, not \emph{how much it matters}. Label shift illustrates the gap: it leaves accuracy essentially unchanged (mean drop $-0.2$ points), yet the KS detector fires on 54\% of label-shift windows because a change in class proportions changes the feature marginals.
+
+\paragraph{Performance estimators make better alarms.} ATC matches the recall of the KS test (87.6\%) at almost twice its precision (83\%), and DoC raises an alarm on harmless shift in 0.3\% of cases at 94\% precision. Their estimates correlate with true accuracy at $r=0.79$ (ATC) and $r=0.84$ (DoC), and their mean absolute error outside concept drift is 6.3 and 5.5 points (Figure~\ref{fig:estimates}, Table~\ref{tab:mae}). On unshifted windows (severity 0) every rule except KS stays silent; KS alarms on 3.3\%, within its nominal level.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/estimates.pdf}
+\caption{Estimated versus true accuracy for every window, coloured by shift family. ATC and DoC lie near the diagonal for covariate and label shift; importance weighting is pinned near source accuracy; every method is blind to concept drift (red points far left of the diagonal).}
+\label{fig:estimates}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\small
+\input{tables/mae.tex}
+\caption{Mean absolute error of label-free accuracy estimates (accuracy points), by shift family, severities 1--5.}
+\label{tab:mae}
+\end{table}
+
+\paragraph{Importance weighting fails as an alarm.} IW has the lowest recall (13\%). The density ratio can only reweight examples that exist in the source sample: when the shifted inputs fall outside the support of the source data (noise, translation, occlusion), the domain classifier separates the two samples almost perfectly, a few source points receive all the weight, and the estimate collapses back towards source accuracy. Its error is largest exactly on the most harmful shifts (translation 32 points, occlusion 19 points).
+
+\paragraph{Harmlessness depends on the model.} A shift of uninformative features is harmless by construction for the data-generating process, but not necessarily for a trained model. For digits, the corner-pixel shift has no effect on logistic regression or the random forest ($<1$ point at the highest severity) but costs the MLP 14 points, because the network places non-zero weights on pixels that are constant in training data and therefore responds to values it has never seen (Figure~\ref{fig:severity}). A drift detector sees the same input change for all three models and cannot tell these cases apart. ATC follows the MLP's degradation closely while staying flat for logistic regression. This is the strongest argument for model-aware monitoring: whether a drift matters cannot be decided from the inputs alone.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.85\linewidth]{figures/severity.pdf}
+\caption{True accuracy (solid), ATC estimate (dashed) and KS alarm rate (dotted) as severity grows, for two models on digits. The KS alarm saturates immediately for harmless shift in both models, whereas only the MLP actually degrades, and ATC tracks that difference. Concept drift (red) is invisible to both signals.}
+\label{fig:severity}
+\end{figure}
+
+\paragraph{Larger windows hurt drift tests and help estimators.} We repeated the severity-1 experiments with window sizes from 100 to 2{,}000 (Figure~\ref{fig:window}). The KS alarm rate on harmless shift rises from 90\% to 100\%: with more data, a test detects ever-smaller differences, whether or not they matter. Over the same range, the mean absolute error of DoC falls from 2.7 to 0.9 points and that of ATC from 3.7 to 1.3 points. More data turns a performance estimator into a better measurement, whereas a hypothesis test only becomes more certain that something, anything, changed. On unshifted windows the KS alarm rate stays between 0 and 10\%; values above the nominal 5\% come from resampling a finite production pool, whose empirical distribution differs slightly from the reference sample.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.55\linewidth]{figures/window_size.pdf}
+\caption{KS alarm rate versus monitoring window size at severity 1. Larger windows make the test fire on harmless shift with certainty.}
+\label{fig:window}
+\end{figure}
+
+\paragraph{Concept drift is a hard limit.} When labels are permuted between classes, the inputs and therefore the model's confidences are unchanged, so every label-free method reports the source accuracy while true accuracy falls by 81 points on average at the highest severity (mean absolute error 45--52 points, Table~\ref{tab:mae}). Drift detectors are equally blind (KS alarm rate 4\%). The only defence is a trickle of delayed labels, for example from human review of a random sample, which a monitoring system should treat as a first-class signal rather than an afterthought.
+
+\section{System: driftwatch}
+\label{sec:system}
+
+We release the study together with a small production-style service that implements the resulting design.
+\begin{itemize}
+\item \textbf{Training} (\texttt{driftwatch.train}) fits and calibrates a model, stores the source-validation statistics that the monitors need (reference features, confidences, correctness, ATC threshold), and optionally logs parameters, metrics and artifacts to MLflow.
+\item \textbf{Serving} (\texttt{driftwatch.service}) is a FastAPI application with \texttt{/predict}, which also appends inputs to a rolling window, and \texttt{/monitor}, which computes every signal of this paper on the current window. \texttt{/metrics} exposes the estimated accuracy, estimated drop, KS adjusted $p$-value, PSI and alert state in the Prometheus text format.
+\item \textbf{Alerting} follows the results: an estimated accuracy drop pages the on-call engineer; input drift without an estimated drop opens a lower-priority ticket.
+\item \textbf{Deployment}: a Docker image, a Docker Compose stack with Prometheus and the alert rules, and Kubernetes manifests (deployment, service, horizontal pod autoscaler). Continuous integration runs the tests, trains with MLflow tracking, builds and smoke-tests the container, and validates the manifests.
+\end{itemize}
+
+\section{Discussion and limitations}
+
+Our datasets are small and our shifts synthetic. This is deliberate, because it gives exact ground truth and full control over which shifts are harmful, but absolute numbers will differ on real data and large models. Confidence-based estimators depend on calibration; we calibrate on in-distribution data, and calibration itself degrades under shift \citep{guo2017calibration}, which is visible in the larger errors under translation. The 5-point harm threshold and the detector thresholds are conventional choices; sweeping them trades precision for recall but does not change the ranking in Table~\ref{tab:alarms}. Even when every signal is given its best threshold in hindsight, the best achievable F1 (excluding concept drift) at a 5-point harm level is 0.87 for DoC and 0.86 for ATC against 0.69 for PSI, 0.62 for KS and 0.55 for the domain classifier, and the ordering is the same at harm levels of 3 and 10 points. Finally, the estimators assume that the model's errors are reflected in its confidence, which is exactly what fails under concept drift.
+
+\section{Conclusion}
+
+Monitoring inputs answers the wrong question. In a controlled study with known ground truth, drift detectors raised alarms on most harmless shifts, became more trigger-happy with more data, and could not tell a robust model from a fragile one. Label-free performance estimators answered the right question with far fewer false alarms, and their accuracy improved with more data. Neither family can see concept drift, so a sound monitoring design combines estimated accuracy as the paging signal, input drift as a diagnostic, and a small stream of delayed labels as the ground truth that keeps both honest.
+
+\paragraph{Reproducibility.} \texttt{python scripts/run\_experiments.py} regenerates all results on a multi-core CPU, and \texttt{python scripts/make\_figures.py} regenerates every table and figure.
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+
+\end{document}

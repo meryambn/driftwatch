@@ -1,0 +1,38 @@
+name: ci
+on:
+  push:
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[serve,dev,mlflow]"
+      - run: ruff check .
+      - run: pytest -q
+      - name: train with MLflow tracking (local file store)
+        env:
+          MLFLOW_TRACKING_URI: file:./mlruns
+        run: python -m driftwatch.train --dataset tabular --model forest --out /tmp/artifacts && find mlruns -name "*.json" | head
+  docker:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t driftwatch:ci .
+      - name: smoke-test the container
+        run: |
+          docker run -d -p 8000:8000 --name dw driftwatch:ci
+          for i in $(seq 1 30); do curl -sf localhost:8000/health && break; sleep 1; done
+          python3 -c "import json,urllib.request as u;req=u.Request('http://localhost:8000/predict',data=json.dumps({'instances':[[0.0]*64]*5}).encode(),headers={'Content-Type':'application/json'});print(u.urlopen(req).read()[:120])"
+          curl -sf localhost:8000/metrics | head
+  k8s-manifests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl -sL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz
+          ./kubeconform -strict -summary k8s/
