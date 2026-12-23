@@ -38,7 +38,7 @@ pytest -q
 
 ```bash
 pip install -e ".[serve,mlflow]"
-MLFLOW_TRACKING_URI=file:./mlruns python -m driftwatch.train --dataset digits --model mlp --out artifacts
+MLFLOW_TRACKING_URI=file:./mlruns MLFLOW_ALLOW_FILE_STORE=true python -m driftwatch.train --dataset digits --model mlp --out artifacts
 ARTIFACTS=artifacts uvicorn driftwatch.service:app --port 8000
 # or: docker compose up   (API on :8000, Prometheus with alert rules on :9090)
 ```

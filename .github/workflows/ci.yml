@@ -16,6 +16,7 @@ jobs:
       - name: train with MLflow tracking (local file store)
         env:
           MLFLOW_TRACKING_URI: file:./mlruns
+          MLFLOW_ALLOW_FILE_STORE: "true"
         run: python -m driftwatch.train --dataset tabular --model forest --out /tmp/artifacts && find mlruns -name "*.json" | head
   docker:
     runs-on: ubuntu-latest
